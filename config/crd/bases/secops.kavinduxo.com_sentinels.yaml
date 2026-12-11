@@ -27,6 +27,9 @@ spec:
     - jsonPath: .status.encryptionAtRest
       name: Encryption
       type: string
+    - jsonPath: .status.access.unexpected
+      name: Unexpected Readers
+      type: integer
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -61,6 +64,35 @@ spec:
               against what the secret type requires, and audits how the Secret is stored
               and consumed. The Sentinel never carries the secret value itself.
             properties:
+              allowedReaders:
+                description: |-
+                  AllowedReaders are subjects, besides the one granted access for Rbac* types, that are
+                  expected to be able to read the Secret (for example a backup tool or a deploy pipeline).
+                  Any other subject that can read it, directly or indirectly, is reported as an
+                  ExcessReaders finding. Kubernetes system components and cluster-admin are never reported.
+                items:
+                  description: SubjectRef identifies an RBAC subject.
+                  properties:
+                    kind:
+                      description: Kind is ServiceAccount, User or Group.
+                      enum:
+                      - ServiceAccount
+                      - User
+                      - Group
+                      type: string
+                    name:
+                      description: Name of the subject.
+                      minLength: 1
+                      type: string
+                    namespace:
+                      description: Namespace of a ServiceAccount. Defaults to the
+                        Sentinel's namespace.
+                      type: string
+                  required:
+                  - kind
+                  - name
+                  type: object
+                type: array
               data:
                 additionalProperties:
                   type: string
@@ -119,6 +151,70 @@ spec:
           status:
             description: SentinelStatus defines the observed state of Sentinel
             properties:
+              access:
+                description: Access summarizes who can read the governed Secret and
+                  flags unexpected readers.
+                properties:
+                  allowed:
+                    description: Allowed is the number of readers listed in spec.allowedReaders.
+                    type: integer
+                  clusterAdmin:
+                    description: ClusterAdmin is the number of subjects whose only
+                      access is the cluster-admin ClusterRole.
+                    type: integer
+                  intended:
+                    description: Intended is the number of readers that are the Secret's
+                      intended subject.
+                    type: integer
+                  platform:
+                    description: Platform is the number of Kubernetes system components,
+                      kube-system ServiceAccounts and this operator.
+                    type: integer
+                  readers:
+                    description: Readers is the number of subjects that can read the
+                      Secret, directly or indirectly.
+                    type: integer
+                  unexpected:
+                    description: Unexpected is the number of other readers.
+                    type: integer
+                  unexpectedReaders:
+                    description: UnexpectedReaders lists unexpected readers, direct
+                      readers first (at most 20).
+                    items:
+                      description: AccessReader is a subject that can read the governed
+                        Secret, and how.
+                      properties:
+                        direct:
+                          description: Direct is true when the subject can get, list
+                            or watch the Secret itself.
+                          type: boolean
+                        kind:
+                          type: string
+                        name:
+                          type: string
+                        namespace:
+                          type: string
+                        paths:
+                          description: Paths explain how the subject reaches the Secret
+                            (at most 5).
+                          items:
+                            type: string
+                          type: array
+                      required:
+                      - direct
+                      - kind
+                      - name
+                      - paths
+                      type: object
+                    type: array
+                required:
+                - allowed
+                - clusterAdmin
+                - intended
+                - platform
+                - readers
+                - unexpected
+                type: object
               conditions:
                 description: |-
                   Conditions store the status conditions of the Sentinel.

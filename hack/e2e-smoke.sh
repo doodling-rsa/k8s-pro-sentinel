@@ -72,6 +72,32 @@ done
 [ "$verbs" = '["get"]' ] || fail "Role drift not repaired (verbs: $verbs)"
 pass "Role drift repaired"
 
+echo "--- Access analysis flags unexpected readers"
+k create serviceaccount snoop
+k create rolebinding snoop-edit --clusterrole=edit --serviceaccount="${NS}:snoop"
+unexpected() { k get sentinel db-credentials -o jsonpath='{.status.access.unexpectedReaders[*].name}'; }
+for _ in $(seq 1 30); do unexpected | grep -qw snoop && break; sleep 2; done
+unexpected | grep -qw snoop || fail "snoop (edit role) not reported as an unexpected reader"
+k get sentinel db-credentials -o jsonpath='{.status.findings[*].type}' | grep -q ExcessReaders   || fail "missing ExcessReaders finding"
+[ "$(k get sentinel db-credentials -o jsonpath='{.status.access.intended}')" = "1" ] || fail "intended reader not counted"
+unexpected | grep -qw sentinel-operator-controller-manager && fail "the operator's own ServiceAccount was reported"
+pass "unexpected reader reported; operator trusted"
+
+k patch sentinel db-credentials --type=merge -p '{"spec":{"allowedReaders":[{"kind":"ServiceAccount","name":"snoop"}]}}'
+for _ in $(seq 1 30); do unexpected | grep -qw snoop || break; sleep 2; done
+unexpected | grep -qw snoop && fail "snoop still unexpected after being allowed"
+pass "allowedReaders accepted"
+
+CLI=${SENTINEL_CLI:-bin/kubectl-sentinel}
+if [ -x "$CLI" ]; then
+  class=$("$CLI" who-can-read db-credentials -n "$NS" -o json     | jq -r '.readers[] | select(.subject.name=="snoop") | .class')
+  [ "$class" = "Allowed" ] || fail "CLI classes snoop as '$class', expected Allowed (from the Sentinel)"
+  "$CLI" who-can-read db-credentials -n "$NS"
+  pass "kubectl-sentinel who-can-read uses the Sentinel's expected readers"
+else
+  echo "SKIP: $CLI not built"
+fi
+
 echo "--- Deleting the Sentinel removes the RBAC it created"
 k delete sentinel db-credentials --wait=true
 for _ in $(seq 1 30); do

@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	secopsv1alpha1 "github.com/kavinduxo/sentinel-operator/api/v1alpha1"
+	"github.com/kavinduxo/sentinel-operator/internal/access"
 	"github.com/kavinduxo/sentinel-operator/internal/controller"
 	//+kubebuilder:scaffold:imports
 )
@@ -94,6 +95,7 @@ func main() {
 		Scheme:    mgr.GetScheme(),
 		APIReader: mgr.GetAPIReader(),
 		Recorder:  mgr.GetEventRecorderFor("sentinel-controller"),
+		Operator:  operatorIdentity(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Sentinel")
 		os.Exit(1)
@@ -114,4 +116,14 @@ func main() {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
 	}
+}
+
+// operatorIdentity is the operator's own ServiceAccount, from the downward API
+// variables set in config/manager/manager.yaml. Nil when run outside a cluster.
+func operatorIdentity() *access.Subject {
+	ns, name := os.Getenv("POD_NAMESPACE"), os.Getenv("SERVICE_ACCOUNT_NAME")
+	if ns == "" || name == "" {
+		return nil
+	}
+	return &access.Subject{Kind: "ServiceAccount", Namespace: ns, Name: name}
 }

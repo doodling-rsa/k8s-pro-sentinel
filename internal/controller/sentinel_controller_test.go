@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	secopsv1alpha1 "github.com/kavinduxo/sentinel-operator/api/v1alpha1"
+	"github.com/kavinduxo/sentinel-operator/internal/access"
 	"github.com/kavinduxo/sentinel-operator/internal/secaudit"
 )
 
@@ -316,6 +317,71 @@ var _ = Describe("Sentinel controller", func() {
 			Expect(get("nopod-flag").Status.Findings).To(ContainElement(SatisfyAll(
 				HaveField("Type", secaudit.FindingEncryptionDisabled),
 				HaveField("Severity", secaudit.SeverityHigh))))
+		})
+	})
+
+	Context("access analysis", func() {
+		grantGet := func(name, subjectNS, subject string) {
+			Expect(k8sClient.Create(ctx, &rbacv1.Role{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+				Rules:      []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"get"}}},
+			})).To(Succeed())
+			Expect(k8sClient.Create(ctx, &rbacv1.RoleBinding{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+				Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: subject, Namespace: subjectNS}},
+				RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: name},
+			})).To(Succeed())
+		}
+
+		It("reports unexpected readers until they are allowed", func() {
+			createSecret("db")
+			createSA("app")
+			grantGet("snoop-reads-secrets", ns, "snoop")
+			Expect(k8sClient.Create(ctx, newSentinel("guarded", "db", secopsv1alpha1.SecretTypeBaseRbac, func(s *secopsv1alpha1.Sentinel) {
+				s.Spec.ServiceAccount = "app"
+			}))).To(Succeed())
+
+			_, err := reconcileOnce("guarded")
+			Expect(err).NotTo(HaveOccurred())
+			s := get("guarded")
+			Expect(s.Status.Access).NotTo(BeNil())
+			Expect(s.Status.Access.Intended).To(Equal(1))
+			Expect(s.Status.Access.Unexpected).To(Equal(1))
+			Expect(s.Status.Access.UnexpectedReaders).To(HaveLen(1))
+			snoop := s.Status.Access.UnexpectedReaders[0]
+			Expect(snoop.Name).To(Equal("snoop"))
+			Expect(snoop.Direct).To(BeTrue())
+			Expect(snoop.Paths[0]).To(ContainSubstring("RoleBinding " + ns + "/snoop-reads-secrets"))
+			Expect(s.Status.Findings).To(ContainElement(SatisfyAll(
+				HaveField("Type", secaudit.FindingExcessReaders),
+				HaveField("Severity", secaudit.SeverityHigh),
+				HaveField("Message", ContainSubstring("snoop")))))
+			// envtest's bootstrap RBAC (system:masters, controllers in kube-system) is platform, not unexpected.
+			Expect(s.Status.Access.Platform).To(BeNumerically(">", 0))
+
+			s.Spec.AllowedReaders = []secopsv1alpha1.SubjectRef{{Kind: "ServiceAccount", Name: "snoop"}}
+			Expect(k8sClient.Update(ctx, s)).To(Succeed())
+			_, err = reconcileOnce("guarded")
+			Expect(err).NotTo(HaveOccurred())
+			s = get("guarded")
+			Expect(s.Status.Access.Unexpected).To(Equal(0))
+			Expect(s.Status.Access.Allowed).To(Equal(1))
+			Expect(s.Status.Findings).NotTo(ContainElement(HaveField("Type", secaudit.FindingExcessReaders)))
+		})
+
+		It("treats the operator's own ServiceAccount as a platform component", func() {
+			createSecret("plain")
+			grantGet("operator-reads-secrets", ns, "sentinel-operator")
+			Expect(k8sClient.Create(ctx, newSentinel("trusted", "plain", secopsv1alpha1.SecretTypeBase))).To(Succeed())
+
+			_, err := reconcileOnce("trusted")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(get("trusted").Status.Access.Unexpected).To(Equal(1))
+
+			r.Operator = &access.Subject{Kind: "ServiceAccount", Namespace: ns, Name: "sentinel-operator"}
+			_, err = reconcileOnce("trusted")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(get("trusted").Status.Access.Unexpected).To(Equal(0))
 		})
 	})
 

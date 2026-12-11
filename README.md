@@ -10,6 +10,7 @@
 - [Introduction](#introduction)
 - [Features](#features)
 - [How a Sentinel works](#how-a-sentinel-works)
+  - [Who can read this Secret?](#who-can-read-this-secret)
   - [Running the tests](#running-the-tests)
 - [Getting Started](#getting-started)
 - [Web UI (archived)](#web-ui-archived)
@@ -68,8 +69,27 @@ Audit findings (`status.findings`), re-checked every 10 minutes and on every Sec
 | `PlaintextInLastAppliedAnnotation`: created with client-side `kubectl apply`, values copied into an annotation | High |
 | `EncryptionAtRestDisabled` | High |
 | `ExposedAsEnvVar`: a pod reads the Secret through environment variables | Medium |
+| `ExcessReaders`: subjects beyond the intended ones can read the Secret (High if directly or via a broad group) | High / Medium |
 | `NotRotated`: unmodified for over 90 days | Low |
 | `EncryptionAtRestUnknown` | Info |
+
+### Who can read this Secret?
+
+Sentinel finds every subject that can read a Secret, directly (`get`, `list`, `watch`) or
+indirectly: creating pods or workloads that mount it, exec into pods that use it, debug
+containers, `nodes/proxy`, impersonation, RBAC escalation, and minting ServiceAccount tokens.
+Readers beyond the intended subject, `spec.allowedReaders`, Kubernetes components and
+cluster-admin are reported in `status.access` and as an `ExcessReaders` finding.
+
+The same analysis is available as a kubectl plugin, on any cluster or offline on manifests:
+
+```sh
+make build-plugin
+kubectl sentinel who-can-read db-credentials -n prod
+helm template ./chart | kubectl sentinel who-can-read db -n prod -f - --fail-on-unexpected
+```
+
+See [docs/access-analysis.md](docs/access-analysis.md) for the paths, classes and limitations.
 
 ### Running the tests
 

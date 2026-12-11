@@ -121,6 +121,10 @@ test: manifests generate fmt vet envtest ## Run tests.
 build: manifests generate fmt vet ## Build manager binary.
 	go build -o bin/manager cmd/main.go
 
+.PHONY: build-plugin
+build-plugin: fmt vet ## Build the kubectl-sentinel plugin (kubectl sentinel who-can-read).
+	go build -o bin/kubectl-sentinel ./cmd/kubectl-sentinel
+
 .PHONY: run
 run: manifests generate fmt vet ## Run a controller from your host.
 	go run ./cmd/main.go

@@ -70,6 +70,9 @@ jobs:
           make deploy IMG="$IMG"
           kubectl -n sentinel-operator-system rollout status deployment/sentinel-operator-controller-manager --timeout=180s
 
+      - name: Build kubectl-sentinel
+        run: make build-plugin
+
       - name: Smoke tests
         run: bash hack/e2e-smoke.sh
 
