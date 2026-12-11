@@ -1,0 +1,17 @@
+# Template for encrypting Secrets at rest on a self-managed cluster
+# (kubeadm, kind, minikube, Docker Desktop). Managed clusters (EKS, GKE, AKS)
+# configure this through the provider instead; see docs/encryption/README.md.
+#
+# Never commit a real key. Generate one with:
+#   head -c 32 /dev/urandom | base64
+apiVersion: apiserver.config.k8s.io/v1
+kind: EncryptionConfiguration
+resources:
+  - resources:
+      - secrets
+    providers:
+      - aescbc:
+          keys:
+            - name: key1
+              secret: <BASE64-ENCODED-32-BYTE-KEY>
+      - identity: {}

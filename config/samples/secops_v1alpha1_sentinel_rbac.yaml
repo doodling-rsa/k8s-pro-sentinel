@@ -1,0 +1,14 @@
+# Grants ServiceAccount "app-reader" `get` on Secret "db-credentials" only,
+# and requires encryption at rest.
+#   kubectl create serviceaccount app-reader
+#   kubectl create secret generic db-credentials --from-literal=password=change-me
+apiVersion: secops.kavinduxo.com/v1alpha1
+kind: Sentinel
+metadata:
+  name: db-credentials
+spec:
+  secretName: db-credentials
+  secretType: RbacSecuredSecret
+  subjectKind: ServiceAccount
+  serviceAccount: app-reader
+  # role and roleBinding default to "<sentinel-name>-secret-reader"

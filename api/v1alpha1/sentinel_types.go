@@ -20,58 +20,120 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// SentinelSpec defines the desired state of Sentinel
-type SentinelSpec struct {
-	// The following markers will use OpenAPI v3 schema to validate the value
-	// Port defines the port that will be used to init the container with the image
-	// +operator-sdk:csv:customresourcedefinitions:type=spec
-	//ContainerPort int32 `json:"containerPort,omitempty"`
+// Secret types understood by the operator.
+const (
+	SecretTypeBase               = "BaseSecret"
+	SecretTypeBaseRbac           = "RbacBaseSecret"
+	SecretTypeLocalEncrypted     = "SecuredSecret"
+	SecretTypeLocalEncryptedRbac = "RbacSecuredSecret"
+	SecretTypeKmsEncrypted       = "KMSSecuredSecret"
+	SecretTypeKmsEncryptedRbac   = "RbacKMSSecuredSecret"
+)
 
-	// SecretName defines the name of the secret that should create
-	// +operator-sdk:csv:customresourcedefinitions:type=spec
+// Subject kinds that can be granted read access to the governed Secret.
+const (
+	SubjectKindServiceAccount = "ServiceAccount"
+	SubjectKindUser           = "User"
+)
+
+// SentinelSpec defines the desired state of Sentinel.
+//
+// A Sentinel governs an existing Secret in its own namespace: it grants
+// least-privilege read access to it, checks the cluster's encryption at rest
+// against what the secret type requires, and audits how the Secret is stored
+// and consumed. The Sentinel never carries the secret value itself.
+type SentinelSpec struct {
+	// SecretName is the name of the Secret, in the Sentinel's namespace, that this Sentinel governs.
+	// Create the Secret with `kubectl create secret` before or after the Sentinel.
+	// +kubebuilder:validation:MinLength=1
+	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Secret Name"
 	SecretName string `json:"secretName"`
 
-	// Data defines the key-value pair of data that should be secured
-	// +operator-sdk:csv:customresourcedefinitions:type=spec
+	// Data is no longer supported and must be empty. Secret values placed in a custom resource
+	// are stored in etcd without encryption at rest and are readable by anyone who can read
+	// Sentinels. Store values in the Secret named by secretName instead.
+	// +kubebuilder:validation:MaxProperties=0
+	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Data (unsupported)"
 	Data map[string]string `json:"data,omitempty"`
 
-	// SecretType defines the Type of the secret severity
-	// +operator-sdk:csv:customresourcedefinitions:type=spec
+	// SecretType defines the protection level the Secret requires.
+	// Rbac* types grant read access to exactly this Secret to one subject.
+	// Secured* types require encryption at rest; KMS* types require a KMS provider.
+	// +kubebuilder:validation:Enum=BaseSecret;RbacBaseSecret;SecuredSecret;RbacSecuredSecret;KMSSecuredSecret;RbacKMSSecuredSecret
+	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Secret Type"
 	SecretType string `json:"secretType"`
 
-	// ServiceAccount is optional and for the RBAC secured type
-	// +operator-sdk:csv:customresourcedefinitions:type=spec
+	// SubjectKind is the kind of subject granted read access for Rbac* types.
+	// Defaults to ServiceAccount. Falls back to the legacy "usertype" label when unset.
+	// +kubebuilder:validation:Enum=ServiceAccount;User
+	// +optional
+	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Subject Kind"
+	SubjectKind string `json:"subjectKind,omitempty"`
+
+	// ServiceAccount is the name of the subject (ServiceAccount or User) granted read access
+	// for Rbac* types. Required for Rbac* types.
+	// +optional
+	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Subject Name"
 	ServiceAccount string `json:"serviceAccount,omitempty"`
 
-	// Role defines is optional and for the RBAC secured type
-	// +operator-sdk:csv:customresourcedefinitions:type=spec
+	// Role is the name of the Role the operator creates for Rbac* types.
+	// Defaults to "<sentinel-name>-secret-reader".
+	// +optional
+	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Role"
 	Role string `json:"role,omitempty"`
 
-	// RoleBinding is optional and for the RBAC secured type
-	// +operator-sdk:csv:customresourcedefinitions:type=spec
+	// RoleBinding is the name of the RoleBinding the operator creates for Rbac* types.
+	// Defaults to "<sentinel-name>-secret-reader".
+	// +optional
+	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Role Binding"
 	RoleBinding string `json:"roleBinding,omitempty"`
+}
+
+// Finding is one result of auditing the governed Secret.
+type Finding struct {
+	// Type is a stable CamelCase identifier, e.g. PlaintextInLastAppliedAnnotation.
+	Type string `json:"type"`
+	// Severity is one of High, Medium, Low, Info.
+	Severity string `json:"severity"`
+	// Message explains the finding and how to fix it.
+	Message string `json:"message"`
 }
 
 // SentinelStatus defines the observed state of Sentinel
 type SentinelStatus struct {
-	// Represents the observations of a Sentinel's current state.
-	// Sentinel.status.conditions.type are: "Available", "Progressing", and "Degraded"
-	// Sentinel.status.conditions.status are one of True, False, Unknown.
-	// Sentinel.status.conditions.reason the value should be a CamelCase string and producers of specific
-	// condition types may define expected values and meanings for this field, and whether the values
-	// are considered a guaranteed API.
-	// Sentinel.status.conditions.Message is a human readable message indicating details about the transition.
-	// For further information see: https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md#typical-status-properties
-
-	// Conditions store the status conditions of the Sentinel instances
-	// +operator-sdk:csv:customresourcedefinitions:type=status
+	// Conditions store the status conditions of the Sentinel.
+	// Types: Ready, SecretFound, RBACReady, EncryptionAtRest.
+	// +operator-sdk:csv:customresourcedefinitions:type=status,displayName="Conditions"
 	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type" protobuf:"bytes,1,rep,name=conditions"`
+
+	// ObservedGeneration is the spec generation the status reflects.
+	// +operator-sdk:csv:customresourcedefinitions:type=status,displayName="Observed Generation"
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// EncryptionAtRest is the cluster's encryption-at-rest state as the operator could determine it:
+	// Enabled, Disabled or Unknown, with the provider when known (e.g. "Enabled (kms)").
+	// +operator-sdk:csv:customresourcedefinitions:type=status,displayName="Encryption At Rest"
+	EncryptionAtRest string `json:"encryptionAtRest,omitempty"`
+
+	// Findings are the results of the latest audit of the governed Secret.
+	// +operator-sdk:csv:customresourcedefinitions:type=status,displayName="Findings"
+	Findings []Finding `json:"findings,omitempty"`
+
+	// LastAuditTime is when the Secret was last audited.
+	// +operator-sdk:csv:customresourcedefinitions:type=status,displayName="Last Audit Time"
+	LastAuditTime *metav1.Time `json:"lastAuditTime,omitempty"`
 }
 
 //+kubebuilder:object:root=true
 //+kubebuilder:subresource:status
+//+kubebuilder:printcolumn:name="Secret",type=string,JSONPath=`.spec.secretName`
+//+kubebuilder:printcolumn:name="Type",type=string,JSONPath=`.spec.secretType`
+//+kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
+//+kubebuilder:printcolumn:name="Encryption",type=string,JSONPath=`.status.encryptionAtRest`
+//+kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // Sentinel is the Schema for the sentinels API
+// +operator-sdk:csv:customresourcedefinitions:displayName="Sentinel",resources={{Secret,v1,governed-secret},{Role,v1,sentinel-secret-reader},{RoleBinding,v1,sentinel-secret-reader}}
 type Sentinel struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

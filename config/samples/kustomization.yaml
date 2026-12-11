@@ -1,4 +1,5 @@
 ## Append samples of your project ##
 resources:
 - secops_v1alpha1_sentinel.yaml
+- secops_v1alpha1_sentinel_rbac.yaml
 #+kubebuilder:scaffold:manifestskustomizesamples

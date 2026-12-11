@@ -1,0 +1,115 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMG: sentinel-operator:ci
+
+# An explicit "shell: bash" runs steps with -eo pipefail, so a failure piped
+# into tee (the scorecard) fails the step instead of being hidden.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: Unit and envtest tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache-dependency-path: go.sum
+
+      # Regenerates CRDs, RBAC and deepcopy, runs go fmt and vet, then the tests.
+      - run: make test
+
+      - name: Generated files and formatting are committed
+        run: |
+          if ! git diff --exit-code; then
+            echo "::error::Run 'make manifests generate fmt' and commit the result."
+            exit 1
+          fi
+
+      - name: Coverage
+        run: go tool cover -func cover.out | tail -1
+
+  e2e:
+    name: End-to-end on kind
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache-dependency-path: go.sum
+
+      - name: Build operator image
+        run: docker build -t "$IMG" .
+
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: sentinel
+
+      - name: Deploy operator
+        run: |
+          kind load docker-image "$IMG" --name sentinel
+          make deploy IMG="$IMG"
+          kubectl -n sentinel-operator-system rollout status deployment/sentinel-operator-controller-manager --timeout=180s
+
+      - name: Smoke tests
+        run: bash hack/e2e-smoke.sh
+
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl get sentinels -A -o yaml || true
+          kubectl -n sentinel-operator-system get pods -o wide || true
+          kubectl -n sentinel-operator-system logs deployment/sentinel-operator-controller-manager -c manager --tail=200 || true
+
+  bundle:
+    name: OLM bundle and scorecard
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # operator-sdk is a prebuilt binary that type-checks the API with its own Go
+      # libraries; keep this at the Go version OPERATOR_SDK_VERSION is built with.
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26"
+          cache-dependency-path: go.sum
+
+      # Downloads operator-sdk and kustomize, regenerates the CSV and bundle, and validates it.
+      - name: Generate and validate bundle
+        run: make bundle IMG="$IMG"
+
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: scorecard
+
+      - name: Scorecard
+        run: bin/operator-sdk scorecard ./bundle --wait-time 180s -o text | tee scorecard.txt
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: bundle-and-scorecard
+          path: |
+            bundle/
+            bundle.Dockerfile
+            scorecard.txt
+          if-no-files-found: ignore
