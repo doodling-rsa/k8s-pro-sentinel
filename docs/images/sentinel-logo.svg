@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="K8s Pro Sentinel">
+  <title>K8s Pro Sentinel</title>
+  <defs>
+    <linearGradient id="shield" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4F46E5"/>
+      <stop offset="1" stop-color="#312E81"/>
+    </linearGradient>
+    <linearGradient id="iris" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6366F1"/>
+      <stop offset="1" stop-color="#1E1B4B"/>
+    </linearGradient>
+  </defs>
+  <!-- shield: guarding -->
+  <path d="M128 14 L218 46 V118 C218 176 180 220 128 242 C76 220 38 176 38 118 V46 Z" fill="url(#shield)"/>
+  <path d="M128 30 L204 57 V119 C204 166 173 203 128 223 C83 203 52 166 52 119 V57 Z" fill="none" stroke="#A5B4FC" stroke-opacity=".45" stroke-width="3"/>
+  <!-- watch rays: the sentinel keeps looking -->
+  <g stroke="#FCD34D" stroke-width="7" stroke-linecap="round">
+    <path d="M128 64 V80"/>
+    <path d="M86 76 L95 90"/>
+    <path d="M170 76 L161 90"/>
+  </g>
+  <!-- eye -->
+  <path d="M64 132 Q128 76 192 132 Q128 188 64 132 Z" fill="#FFFFFF"/>
+  <circle cx="128" cy="132" r="30" fill="url(#iris)"/>
+  <!-- keyhole pupil: what it watches is secrets -->
+  <circle cx="128" cy="125" r="9" fill="#FCD34D"/>
+  <path d="M122.5 129 H133.5 L137 148 H119 Z" fill="#FCD34D"/>
+</svg>
