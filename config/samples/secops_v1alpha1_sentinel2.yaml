@@ -1,9 +1,0 @@
-apiVersion: secops.kavinduxo.com/v1alpha1
-kind: Sentinel
-metadata:
-  name: sentinel-sample2
-spec:
-  secretName: my-secret-name2
-  data:
-    password: hello1232
-  secretType: BaseSecret2

@@ -1,9 +1,9 @@
+# Governs an existing Secret. Create the Secret first, e.g.:
+#   kubectl create secret generic my-secret-name --from-literal=password=change-me
 apiVersion: secops.kavinduxo.com/v1alpha1
 kind: Sentinel
 metadata:
   name: sentinel-sample
 spec:
   secretName: my-secret-name
-  data:
-    password: hello123
   secretType: BaseSecret

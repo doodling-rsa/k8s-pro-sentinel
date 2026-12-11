@@ -3,7 +3,7 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    controller-gen.kubebuilder.io/version: v0.12.0
+    controller-gen.kubebuilder.io/version: v0.16.5
   name: sentinels.secops.kavinduxo.com
 spec:
   group: secops.kavinduxo.com
@@ -14,47 +14,103 @@ spec:
     singular: sentinel
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.secretName
+      name: Secret
+      type: string
+    - jsonPath: .spec.secretType
+      name: Type
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .status.encryptionAtRest
+      name: Encryption
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
     schema:
       openAPIV3Schema:
         description: Sentinel is the Schema for the sentinels API
         properties:
           apiVersion:
-            description: 'APIVersion defines the versioned schema of this representation
-              of an object. Servers should convert recognized schemas to the latest
-              internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources'
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
             type: string
           kind:
-            description: 'Kind is a string value representing the REST resource this
-              object represents. Servers may infer this from the endpoint the client
-              submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds'
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
             type: string
           metadata:
             type: object
           spec:
-            description: SentinelSpec defines the desired state of Sentinel
+            description: |-
+              SentinelSpec defines the desired state of Sentinel.
+
+              A Sentinel governs an existing Secret in its own namespace: it grants
+              least-privilege read access to it, checks the cluster's encryption at rest
+              against what the secret type requires, and audits how the Secret is stored
+              and consumed. The Sentinel never carries the secret value itself.
             properties:
               data:
                 additionalProperties:
                   type: string
-                description: Data defines the key-value pair of data that should be
-                  secured
+                description: |-
+                  Data is no longer supported and must be empty. Secret values placed in a custom resource
+                  are stored in etcd without encryption at rest and are readable by anyone who can read
+                  Sentinels. Store values in the Secret named by secretName instead.
+                maxProperties: 0
                 type: object
               role:
-                description: Role defines is optional and for the RBAC secured type
+                description: |-
+                  Role is the name of the Role the operator creates for Rbac* types.
+                  Defaults to "<sentinel-name>-secret-reader".
                 type: string
               roleBinding:
-                description: RoleBinding is optional and for the RBAC secured type
+                description: |-
+                  RoleBinding is the name of the RoleBinding the operator creates for Rbac* types.
+                  Defaults to "<sentinel-name>-secret-reader".
                 type: string
               secretName:
-                description: SecretName defines the name of the secret that should
-                  create
+                description: |-
+                  SecretName is the name of the Secret, in the Sentinel's namespace, that this Sentinel governs.
+                  Create the Secret with `kubectl create secret` before or after the Sentinel.
+                minLength: 1
                 type: string
               secretType:
-                description: SecretType defines the Type of the secret severity
+                description: |-
+                  SecretType defines the protection level the Secret requires.
+                  Rbac* types grant read access to exactly this Secret to one subject.
+                  Secured* types require encryption at rest; KMS* types require a KMS provider.
+                enum:
+                - BaseSecret
+                - RbacBaseSecret
+                - SecuredSecret
+                - RbacSecuredSecret
+                - KMSSecuredSecret
+                - RbacKMSSecuredSecret
                 type: string
               serviceAccount:
-                description: ServiceAccount is optional and for the RBAC secured type
+                description: |-
+                  ServiceAccount is the name of the subject (ServiceAccount or User) granted read access
+                  for Rbac* types. Required for Rbac* types.
+                type: string
+              subjectKind:
+                description: |-
+                  SubjectKind is the kind of subject granted read access for Rbac* types.
+                  Defaults to ServiceAccount. Falls back to the legacy "usertype" label when unset.
+                enum:
+                - ServiceAccount
+                - User
                 type: string
             required:
             - secretName
@@ -64,46 +120,39 @@ spec:
             description: SentinelStatus defines the observed state of Sentinel
             properties:
               conditions:
-                description: Conditions store the status conditions of the Sentinel
-                  instances
+                description: |-
+                  Conditions store the status conditions of the Sentinel.
+                  Types: Ready, SecretFound, RBACReady, EncryptionAtRest.
                 items:
-                  description: "Condition contains details for one aspect of the current
-                    state of this API Resource. --- This struct is intended for direct
-                    use as an array at the field path .status.conditions.  For example,
-                    \n type FooStatus struct{ // Represents the observations of a
-                    foo's current state. // Known .status.conditions.type are: \"Available\",
-                    \"Progressing\", and \"Degraded\" // +patchMergeKey=type // +patchStrategy=merge
-                    // +listType=map // +listMapKey=type Conditions []metav1.Condition
-                    `json:\"conditions,omitempty\" patchStrategy:\"merge\" patchMergeKey:\"type\"
-                    protobuf:\"bytes,1,rep,name=conditions\"` \n // other fields }"
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
                   properties:
                     lastTransitionTime:
-                      description: lastTransitionTime is the last time the condition
-                        transitioned from one status to another. This should be when
-                        the underlying condition changed.  If that is not known, then
-                        using the time when the API field changed is acceptable.
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
                       format: date-time
                       type: string
                     message:
-                      description: message is a human readable message indicating
-                        details about the transition. This may be an empty string.
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
                       maxLength: 32768
                       type: string
                     observedGeneration:
-                      description: observedGeneration represents the .metadata.generation
-                        that the condition was set based upon. For instance, if .metadata.generation
-                        is currently 12, but the .status.conditions[x].observedGeneration
-                        is 9, the condition is out of date with respect to the current
-                        state of the instance.
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
                       format: int64
                       minimum: 0
                       type: integer
                     reason:
-                      description: reason contains a programmatic identifier indicating
-                        the reason for the condition's last transition. Producers
-                        of specific condition types may define expected values and
-                        meanings for this field, and whether the values are considered
-                        a guaranteed API. The value should be a CamelCase string.
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
                         This field may not be empty.
                       maxLength: 1024
                       minLength: 1
@@ -118,10 +167,6 @@ spec:
                       type: string
                     type:
                       description: type of condition in CamelCase or in foo.example.com/CamelCase.
-                        --- Many .condition.type values are consistent across resources
-                        like Available, but because arbitrary conditions can be useful
-                        (see .node.status.conditions), the ability to deconflict is
-                        important. The regex it matches is (dns1123SubdomainFmt/)?(qualifiedNameFmt)
                       maxLength: 316
                       pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
                       type: string
@@ -133,6 +178,41 @@ spec:
                   - type
                   type: object
                 type: array
+              encryptionAtRest:
+                description: |-
+                  EncryptionAtRest is the cluster's encryption-at-rest state as the operator could determine it:
+                  Enabled, Disabled or Unknown, with the provider when known (e.g. "Enabled (kms)").
+                type: string
+              findings:
+                description: Findings are the results of the latest audit of the governed
+                  Secret.
+                items:
+                  description: Finding is one result of auditing the governed Secret.
+                  properties:
+                    message:
+                      description: Message explains the finding and how to fix it.
+                      type: string
+                    severity:
+                      description: Severity is one of High, Medium, Low, Info.
+                      type: string
+                    type:
+                      description: Type is a stable CamelCase identifier, e.g. PlaintextInLastAppliedAnnotation.
+                      type: string
+                  required:
+                  - message
+                  - severity
+                  - type
+                  type: object
+                type: array
+              lastAuditTime:
+                description: LastAuditTime is when the Secret was last audited.
+                format: date-time
+                type: string
+              observedGeneration:
+                description: ObservedGeneration is the spec generation the status
+                  reflects.
+                format: int64
+                type: integer
             type: object
         type: object
     served: true
