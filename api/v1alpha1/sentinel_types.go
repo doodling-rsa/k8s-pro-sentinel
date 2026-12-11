@@ -87,6 +87,57 @@ type SentinelSpec struct {
 	// +optional
 	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Role Binding"
 	RoleBinding string `json:"roleBinding,omitempty"`
+
+	// AllowedReaders are subjects, besides the one granted access for Rbac* types, that are
+	// expected to be able to read the Secret (for example a backup tool or a deploy pipeline).
+	// Any other subject that can read it, directly or indirectly, is reported as an
+	// ExcessReaders finding. Kubernetes system components and cluster-admin are never reported.
+	// +optional
+	// +operator-sdk:csv:customresourcedefinitions:type=spec,displayName="Allowed Readers"
+	AllowedReaders []SubjectRef `json:"allowedReaders,omitempty"`
+}
+
+// SubjectRef identifies an RBAC subject.
+type SubjectRef struct {
+	// Kind is ServiceAccount, User or Group.
+	// +kubebuilder:validation:Enum=ServiceAccount;User;Group
+	Kind string `json:"kind"`
+	// Name of the subject.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+	// Namespace of a ServiceAccount. Defaults to the Sentinel's namespace.
+	// +optional
+	Namespace string `json:"namespace,omitempty"`
+}
+
+// AccessReader is a subject that can read the governed Secret, and how.
+type AccessReader struct {
+	Kind      string `json:"kind"`
+	Name      string `json:"name"`
+	Namespace string `json:"namespace,omitempty"`
+	// Direct is true when the subject can get, list or watch the Secret itself.
+	Direct bool `json:"direct"`
+	// Paths explain how the subject reaches the Secret (at most 5).
+	Paths []string `json:"paths"`
+}
+
+// AccessSummary is the result of analyzing who can read the governed Secret.
+type AccessSummary struct {
+	// Readers is the number of subjects that can read the Secret, directly or indirectly.
+	Readers int `json:"readers"`
+	// Intended is the number of readers that are the Secret's intended subject.
+	Intended int `json:"intended"`
+	// Allowed is the number of readers listed in spec.allowedReaders.
+	Allowed int `json:"allowed"`
+	// Platform is the number of Kubernetes system components, kube-system ServiceAccounts and this operator.
+	Platform int `json:"platform"`
+	// ClusterAdmin is the number of subjects whose only access is the cluster-admin ClusterRole.
+	ClusterAdmin int `json:"clusterAdmin"`
+	// Unexpected is the number of other readers.
+	Unexpected int `json:"unexpected"`
+	// UnexpectedReaders lists unexpected readers, direct readers first (at most 20).
+	// +optional
+	UnexpectedReaders []AccessReader `json:"unexpectedReaders,omitempty"`
 }
 
 // Finding is one result of auditing the governed Secret.
@@ -119,6 +170,11 @@ type SentinelStatus struct {
 	// +operator-sdk:csv:customresourcedefinitions:type=status,displayName="Findings"
 	Findings []Finding `json:"findings,omitempty"`
 
+	// Access summarizes who can read the governed Secret and flags unexpected readers.
+	// +optional
+	// +operator-sdk:csv:customresourcedefinitions:type=status,displayName="Access"
+	Access *AccessSummary `json:"access,omitempty"`
+
 	// LastAuditTime is when the Secret was last audited.
 	// +operator-sdk:csv:customresourcedefinitions:type=status,displayName="Last Audit Time"
 	LastAuditTime *metav1.Time `json:"lastAuditTime,omitempty"`
@@ -130,6 +186,7 @@ type SentinelStatus struct {
 //+kubebuilder:printcolumn:name="Type",type=string,JSONPath=`.spec.secretType`
 //+kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 //+kubebuilder:printcolumn:name="Encryption",type=string,JSONPath=`.status.encryptionAtRest`
+//+kubebuilder:printcolumn:name="Unexpected Readers",type=integer,JSONPath=`.status.access.unexpected`
 //+kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // Sentinel is the Schema for the sentinels API

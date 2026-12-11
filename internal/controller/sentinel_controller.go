@@ -41,6 +41,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	secopsv1alpha1 "github.com/kavinduxo/sentinel-operator/api/v1alpha1"
+	"github.com/kavinduxo/sentinel-operator/internal/access"
 	"github.com/kavinduxo/sentinel-operator/internal/secaudit"
 )
 
@@ -51,9 +52,6 @@ const legacyFinalizer = "secops.kavinduxo.com/finalizer"
 // secretNameIndex indexes Sentinels by spec.secretName so Secret events can be
 // mapped to the Sentinels that govern them.
 const secretNameIndex = ".spec.secretName"
-
-// legacyUserTypeLabel was used before spec.subjectKind existed.
-const legacyUserTypeLabel = "usertype"
 
 // Condition types.
 const (
@@ -79,6 +77,9 @@ type SentinelReconciler struct {
 	Recorder  record.EventRecorder
 	// Now is replaceable in tests.
 	Now func() time.Time
+	// Operator is this operator's own ServiceAccount. It reads every Secret by
+	// design, so the access analysis treats it as a platform component.
+	Operator *access.Subject
 
 	encMu      sync.Mutex
 	encCached  secaudit.Encryption
@@ -93,6 +94,7 @@ type SentinelReconciler struct {
 //+kubebuilder:rbac:groups="",resources=pods,verbs=get;list
 //+kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 //+kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch;delete
+//+kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles;clusterrolebindings,verbs=get;list;watch
 
 // Reconcile brings the RBAC for a Sentinel's Secret to the desired state and
 // records the Secret's protection status and audit findings.
@@ -189,7 +191,16 @@ func (r *SentinelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			logger.Error(err, "listing pods for audit")
 		}
 		now := r.now()
-		findings := secaudit.Audit(secaudit.Input{Secret: secret, Pods: pods.Items, Encryption: enc, Now: now})
+		in := secaudit.Input{Secret: secret, Pods: pods.Items, Encryption: enc, Now: now}
+		if snap, err := r.accessSnapshot(ctx, pods.Items); err != nil {
+			logger.Error(err, "reading RBAC for access analysis")
+			status.Access = nil
+		} else {
+			rep := access.Evaluate(snap, access.Target{Namespace: sentinel.Namespace, Name: secret.Name}, r.intent(sentinel))
+			in.Access = &rep
+			status.Access = accessSummary(rep)
+		}
+		findings := secaudit.Audit(in)
 		status.Findings = make([]secopsv1alpha1.Finding, 0, len(findings))
 		for _, f := range findings {
 			status.Findings = append(status.Findings, secopsv1alpha1.Finding{Type: f.Type, Severity: f.Severity, Message: f.Message})
@@ -198,6 +209,7 @@ func (r *SentinelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		status.LastAuditTime = &t
 	} else {
 		status.Findings = nil
+		status.Access = nil
 	}
 
 	// 5. Overall readiness.
@@ -385,13 +397,7 @@ func (r *SentinelReconciler) now() time.Time {
 	return time.Now()
 }
 
-func isRbacType(t string) bool {
-	switch t {
-	case secopsv1alpha1.SecretTypeBaseRbac, secopsv1alpha1.SecretTypeLocalEncryptedRbac, secopsv1alpha1.SecretTypeKmsEncryptedRbac:
-		return true
-	}
-	return false
-}
+func isRbacType(t string) bool { return secopsv1alpha1.IsRbacType(t) }
 
 func encryptionRequirement(t string) secaudit.Requirement {
 	switch t {
@@ -403,15 +409,7 @@ func encryptionRequirement(t string) secaudit.Requirement {
 	return secaudit.RequireNone
 }
 
-func subjectKind(s *secopsv1alpha1.Sentinel) string {
-	if s.Spec.SubjectKind != "" {
-		return s.Spec.SubjectKind
-	}
-	if l := s.Labels[legacyUserTypeLabel]; l != "" {
-		return l
-	}
-	return secopsv1alpha1.SubjectKindServiceAccount
-}
+func subjectKind(s *secopsv1alpha1.Sentinel) string { return s.EffectiveSubjectKind() }
 
 func roleNames(s *secopsv1alpha1.Sentinel) (role, binding string) {
 	role, binding = s.Spec.Role, s.Spec.RoleBinding
@@ -470,8 +468,13 @@ func (r *SentinelReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&secopsv1alpha1.Sentinel{}).
-		Owns(&rbacv1.Role{}).
-		Owns(&rbacv1.RoleBinding{}).
+		// Any RBAC change can change who reads a Secret: namespaced objects
+		// re-check the Sentinels in their namespace (owned ones included),
+		// cluster-wide objects re-check every Sentinel.
+		Watches(&rbacv1.Role{}, handler.EnqueueRequestsFromMapFunc(r.sentinelsInNamespace)).
+		Watches(&rbacv1.RoleBinding{}, handler.EnqueueRequestsFromMapFunc(r.sentinelsInNamespace)).
+		Watches(&rbacv1.ClusterRole{}, handler.EnqueueRequestsFromMapFunc(r.allSentinels)).
+		Watches(&rbacv1.ClusterRoleBinding{}, handler.EnqueueRequestsFromMapFunc(r.allSentinels)).
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.sentinelsForSecret)).
 		Complete(r)
 }
@@ -488,4 +491,100 @@ func (r *SentinelReconciler) sentinelsForSecret(ctx context.Context, obj client.
 		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&s)})
 	}
 	return reqs
+}
+
+func (r *SentinelReconciler) sentinelsInNamespace(ctx context.Context, obj client.Object) []reconcile.Request {
+	return r.sentinelRequests(ctx, client.InNamespace(obj.GetNamespace()))
+}
+
+func (r *SentinelReconciler) allSentinels(ctx context.Context, _ client.Object) []reconcile.Request {
+	return r.sentinelRequests(ctx)
+}
+
+func (r *SentinelReconciler) sentinelRequests(ctx context.Context, opts ...client.ListOption) []reconcile.Request {
+	list := &secopsv1alpha1.SentinelList{}
+	if err := r.List(ctx, list, opts...); err != nil {
+		log.FromContext(ctx).Error(err, "listing Sentinels")
+		return nil
+	}
+	reqs := make([]reconcile.Request, 0, len(list.Items))
+	for i := range list.Items {
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+	}
+	return reqs
+}
+
+// accessSnapshot collects the cluster-wide RBAC objects the access analysis needs.
+func (r *SentinelReconciler) accessSnapshot(ctx context.Context, pods []corev1.Pod) (access.Snapshot, error) {
+	snap := access.Snapshot{Pods: pods}
+	roles := &rbacv1.RoleList{}
+	if err := r.List(ctx, roles); err != nil {
+		return snap, err
+	}
+	clusterRoles := &rbacv1.ClusterRoleList{}
+	if err := r.List(ctx, clusterRoles); err != nil {
+		return snap, err
+	}
+	bindings := &rbacv1.RoleBindingList{}
+	if err := r.List(ctx, bindings); err != nil {
+		return snap, err
+	}
+	clusterBindings := &rbacv1.ClusterRoleBindingList{}
+	if err := r.List(ctx, clusterBindings); err != nil {
+		return snap, err
+	}
+	snap.Roles, snap.ClusterRoles = roles.Items, clusterRoles.Items
+	snap.RoleBindings, snap.ClusterRoleBindings = bindings.Items, clusterBindings.Items
+	return snap, nil
+}
+
+// intent is who the Sentinel expects to read its Secret.
+func (r *SentinelReconciler) intent(s *secopsv1alpha1.Sentinel) *access.Intent {
+	var trusted []access.Subject
+	if r.Operator != nil {
+		trusted = append(trusted, *r.Operator)
+	}
+	return access.IntentForSentinels([]secopsv1alpha1.Sentinel{*s}, trusted...)
+}
+
+const (
+	maxUnexpectedInStatus = 20
+	maxPathsPerReader     = 5
+)
+
+// accessSummary condenses a report for the Sentinel's status.
+func accessSummary(rep access.Report) *secopsv1alpha1.AccessSummary {
+	sum := &secopsv1alpha1.AccessSummary{
+		Readers:      len(rep.Readers),
+		Intended:     rep.Counts[access.ClassIntended],
+		Allowed:      rep.Counts[access.ClassAllowed],
+		Platform:     rep.Counts[access.ClassPlatform],
+		ClusterAdmin: rep.Counts[access.ClassClusterAdmin],
+		Unexpected:   rep.Counts[access.ClassUnexpected] + rep.Counts[access.ClassUnreviewed],
+	}
+	unexpected := rep.Unexpected()
+	// Direct readers first; Unexpected() keeps subject order within each group.
+	ordered := make([]access.ClassifiedReader, 0, len(unexpected))
+	for _, direct := range []bool{true, false} {
+		for _, u := range unexpected {
+			if u.Direct() == direct {
+				ordered = append(ordered, u)
+			}
+		}
+	}
+	for i, u := range ordered {
+		if i == maxUnexpectedInStatus {
+			break
+		}
+		ar := secopsv1alpha1.AccessReader{Kind: u.Subject.Kind, Name: u.Subject.Name, Namespace: u.Subject.Namespace, Direct: u.Direct()}
+		for j, p := range u.Paths {
+			if j == maxPathsPerReader {
+				ar.Paths = append(ar.Paths, fmt.Sprintf("and %d more", len(u.Paths)-maxPathsPerReader))
+				break
+			}
+			ar.Paths = append(ar.Paths, p.String())
+		}
+		sum.UnexpectedReaders = append(sum.UnexpectedReaders, ar)
+	}
+	return sum
 }

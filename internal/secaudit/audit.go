@@ -24,6 +24,8 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+
+	"github.com/kavinduxo/sentinel-operator/internal/access"
 )
 
 // Severities, highest first.
@@ -41,6 +43,7 @@ const (
 	FindingEncryptionDisabled     = "EncryptionAtRestDisabled"
 	FindingEncryptionUnknown      = "EncryptionAtRestUnknown"
 	FindingStale                  = "NotRotated"
+	FindingExcessReaders          = "ExcessReaders"
 )
 
 // LastAppliedAnnotation is written by client-side `kubectl apply`.
@@ -64,6 +67,8 @@ type Input struct {
 	Encryption Encryption
 	Now        time.Time
 	MaxAge     time.Duration
+	// Access is the classified result of the access analysis, when available.
+	Access *access.Report
 }
 
 // Audit returns findings for the Secret, highest severity first.
@@ -97,6 +102,12 @@ func Audit(in Input) []Finding {
 	if last := LastModified(s); !last.IsZero() && in.Now.Sub(last) > maxAge {
 		out = append(out, Finding{FindingStale, SeverityLow,
 			fmt.Sprintf("Secret %s has not been modified for %d days (limit %d); rotate it.", s.Name, int(in.Now.Sub(last).Hours()/24), int(maxAge.Hours()/24))})
+	}
+
+	if in.Access != nil {
+		if f, ok := excessReadersFinding(s.Name, in.Access.Unexpected()); ok {
+			out = append(out, f)
+		}
 	}
 
 	rank := map[string]int{SeverityHigh: 0, SeverityMedium: 1, SeverityLow: 2, SeverityInfo: 3}
@@ -184,4 +195,32 @@ func summarize(items []string, max int) string {
 		return strings.Join(items, ", ")
 	}
 	return fmt.Sprintf("%s and %d more", strings.Join(items[:max], ", "), len(items)-max)
+}
+
+// excessReadersFinding reports subjects that can read the Secret but are not
+// expected to. It is High when any of them reads it through the API itself or
+// is a broad group (such as every authenticated user), Medium otherwise.
+func excessReadersFinding(secret string, unexpected []access.ClassifiedReader) (Finding, bool) {
+	if len(unexpected) == 0 {
+		return Finding{}, false
+	}
+	severity := SeverityMedium
+	for _, r := range unexpected {
+		if r.Direct() || access.IsBroadGroup(r.Subject) {
+			severity = SeverityHigh
+			break
+		}
+	}
+	const max = 3
+	var parts []string
+	for i, r := range unexpected {
+		if i == max {
+			parts = append(parts, fmt.Sprintf("and %d more", len(unexpected)-max))
+			break
+		}
+		parts = append(parts, fmt.Sprintf("%s (%s)", r.Subject, r.Paths[0]))
+	}
+	return Finding{FindingExcessReaders, severity,
+		fmt.Sprintf("%d subject(s) can read Secret %s beyond its intended readers: %s. Remove that access, or list the subject in spec.allowedReaders if it is expected.",
+			len(unexpected), secret, strings.Join(parts, "; "))}, true
 }

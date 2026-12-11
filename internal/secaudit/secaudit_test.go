@@ -18,11 +18,14 @@ package secaudit
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/kavinduxo/sentinel-operator/internal/access"
 )
 
 func apiServerPod(args ...string) corev1.Pod {
@@ -185,5 +188,51 @@ func TestAudit(t *testing.T) {
 	off := Audit(Input{Secret: clean, Encryption: Encryption{State: EncryptionDisabled, Source: "flag absent"}, Now: now})
 	if len(off) != 1 || off[0].Type != FindingEncryptionDisabled || off[0].Severity != SeverityHigh {
 		t.Fatalf("expected one High EncryptionAtRestDisabled finding, got %+v", off)
+	}
+}
+
+func TestExcessReadersFinding(t *testing.T) {
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "db", CreationTimestamp: metav1.Now()}}
+	grant := access.Grant{Binding: "RoleBinding prod/x", Role: "Role prod/x"}
+	reader := func(kind, name string, class access.Class, pk access.PathKind) access.ClassifiedReader {
+		return access.ClassifiedReader{Class: class, Reader: access.Reader{
+			Subject: access.Subject{Kind: kind, Name: name, Namespace: "prod"},
+			Paths:   []access.Path{{Kind: pk, Verbs: []string{"get"}, Grant: grant}},
+		}}
+	}
+	audit := func(readers ...access.ClassifiedReader) []Finding {
+		return Audit(Input{Secret: secret, Encryption: Encryption{State: EncryptionEnabled}, Now: time.Now(),
+			Access: &access.Report{Readers: readers}})
+	}
+
+	if got := audit(reader("ServiceAccount", "app", access.ClassIntended, access.PathRead)); len(got) != 0 {
+		t.Fatalf("intended reader only: expected no findings, got %+v", got)
+	}
+
+	got := audit(reader("ServiceAccount", "ci", access.ClassUnexpected, access.PathCreatePod))
+	if len(got) != 1 || got[0].Type != FindingExcessReaders || got[0].Severity != SeverityMedium {
+		t.Fatalf("indirect only: want one Medium ExcessReaders, got %+v", got)
+	}
+	if !strings.Contains(got[0].Message, "ServiceAccount prod/ci (create pods") || !strings.Contains(got[0].Message, "spec.allowedReaders") {
+		t.Fatalf("message: %s", got[0].Message)
+	}
+
+	got = audit(reader("ServiceAccount", "ci", access.ClassUnexpected, access.PathCreatePod),
+		reader("ServiceAccount", "snoop", access.ClassUnreviewed, access.PathRead))
+	if got[0].Severity != SeverityHigh || !strings.HasPrefix(got[0].Message, "2 subject(s)") {
+		t.Fatalf("direct reader: want High covering 2, got %+v", got)
+	}
+
+	got = audit(reader("Group", "system:authenticated", access.ClassUnexpected, access.PathCreatePod))
+	if got[0].Severity != SeverityHigh {
+		t.Fatalf("broad group: want High, got %+v", got)
+	}
+
+	many := []access.ClassifiedReader{}
+	for _, n := range []string{"a", "b", "c", "d", "e"} {
+		many = append(many, reader("User", n, access.ClassUnexpected, access.PathCreatePod))
+	}
+	if got = audit(many...); !strings.Contains(got[0].Message, "and 2 more") {
+		t.Fatalf("truncation: %s", got[0].Message)
 	}
 }
